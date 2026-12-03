@@ -32,7 +32,7 @@ The checkout folder may be called `agm` (an early typo of the name); the product
 
 ```bash
 docker build -t adm-dev -f Dockerfile.dev .
-docker run --rm -v $PWD:/src -w /src adm-dev python -m pytest -q        # ~8 s, 54 tests
+docker run --rm -v $PWD:/src -w /src adm-dev python -m pytest -q        # ~8 s, 57 tests
 docker build -t adm:dev .                                                # the runtime image
 docker run -d --name adm-test --network host --user 1000:1000 --read-only --tmpfs /tmp \
   -e ADM_HTTPS_PORT=18450 -e ADM_BIND=127.0.0.1 -e ADM_SETUP_CODE=TEST-CODE1 -v $PWD/scratch/data:/data adm:dev
@@ -86,6 +86,10 @@ Remove test containers when done. Host-specific rules (resource limits, hosts, m
   `HERMES_HOME` in /proc/<pid>/environ) and every process whose cwd is in the job folder.
 - Hermes keeps MCP servers only in config.yaml: never edit the user's; the job's HERMES_HOME links an allowlist only
   (never gateway.lock/sock/state, cron, kanban, sessions, memories, platforms, hooks).
+- asyncssh's `ChannelOpenError`/`ChannelListenError` are not `asyncssh.Error` subclasses: catch them explicitly (or
+  `Exception`) around `forward_remote_port` and channel opens. A job must never stay in *starting* without an agent.
+- A tunnel port can stay taken by a dead/foreign SSH session on the agent host (sshd's `ClientAliveInterval` is 0 by
+  default, so a vanished client's session lingers): `ss -ltnp | grep <port>` there to find it.
 - e2e: `docker build -t adm-fake-agent tools/fake-agent`, run it with `--network host -e SSH_PORT=2222
   -e AUTHORIZED_KEY=...`, run ADM with `ADM_INTERNAL_PORT` set, add machines with distinct tunnel ports.
 
@@ -100,7 +104,14 @@ Remove test containers when done. Host-specific rules (resource limits, hosts, m
   `complete_request` inside that turn, so `_check` re-reads the request before nudging.
 - `TestClient.portal.call(jobs.tick)` runs a tick on the app's loop; tests patch `Jobs.start` so no background loop races.
 
-## Status (0.4.0, 2026-11-17)
+## Status (0.4.1, 2026-12-03)
+
+0.4.1 (owner: "ADM is stuck in staring"): two Hermes jobs hung in *starting*. The reverse tunnel port (47900) on the
+agent machine was held by a leftover manual `ssh -N -R` from the 2026-11-17 debugging; asyncssh raised
+`ChannelListenError`, which is a plain `Exception` (not `asyncssh.Error`), so it escaped `Conn.get` (leaking the SSH
+connection) and `_start_ssh`, and the job stayed in *starting* with no agent until the job timeout. Now any tunnel
+failure is an `SshError` naming the port, any unexpected start error re-queues the job, and `_check_ssh` re-queues a
+*starting* job that has no agent pid (e.g. after a crash mid-start). 57 tests.
 
 0.4.0 (owner: "can you try fixing hermes"): isolated Hermes jobs (allowlist home, no gateway lock -> own short-lived
 gateway with only ADM's MCP server), stop() ends the job gateway and leftovers, Hermes jobs back on. Verified on the real

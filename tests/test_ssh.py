@@ -2,6 +2,9 @@
 graceful cleanup), the tunnel address in upload commands, and rendering both agents' event streams."""
 
 import json
+import time
+
+import pytest
 
 from adm import sshrun
 from adm.config import Machine
@@ -435,3 +438,59 @@ async def test_stop_also_ends_the_job_gateway_and_leftovers(tmp_path):
     got.clear()
     await r.stop(Machine(name="x", host="h", username="root"), {"pid": 4242, "dir": "/etc"})    # never outside a job dir
     assert "HERMES_HOME" not in got[0] and "/etc" not in got[0]
+
+
+def test_an_unexpected_start_error_requeues_instead_of_hanging(c, tmp_path):
+    # 2026-12-03: asyncssh's ChannelListenError (tunnel port taken) is not an asyncssh.Error; it escaped and the
+    # job stayed in "starting" forever
+    h, fake, m = setup(c, tmp_path)
+    orig = fake.start_turn
+
+    async def boom(*a):
+        raise RuntimeError("Failed to create remote TCP listener")
+    fake.start_turn = boom
+    rid = c.post("/api/requests", headers=h, json={"kind": "movies", "title": "Dune", "runner": m["id"]}).json()["id"]
+    tick(c)
+    j = c.get(f"/api/requests/{rid}").json()["request"]
+    assert j["state"] == "queued" and "remote TCP listener" in j["message"]
+    fake.start_turn = orig
+    c.app.state.st.jobs._next_try.clear()
+    tick(c)
+    assert c.get(f"/api/requests/{rid}").json()["request"]["state"] == "working"
+
+
+def test_a_job_left_starting_without_an_agent_is_retried(c, tmp_path):
+    h, fake, m = setup(c, tmp_path)
+    rid = c.post("/api/requests", headers=h, json={"kind": "movies", "title": "Dune", "runner": m["id"]}).json()["id"]
+    c.app.state.st.db.update(rid, state="starting", started=time.time())     # as left by a crash mid-start
+    tick(c)
+    assert c.get(f"/api/requests/{rid}").json()["request"]["state"] == "queued"
+    c.app.state.st.jobs._next_try.clear()
+    tick(c)
+    assert c.get(f"/api/requests/{rid}").json()["request"]["state"] == "working" and len(fake.turns) == 1
+
+
+async def test_a_taken_tunnel_port_is_an_ssh_error(tmp_path, monkeypatch):
+    import asyncssh
+    from adm import sshrun
+
+    class FakeConn:
+        closed = False
+
+        async def forward_remote_port(self, *a):
+            raise asyncssh.ChannelListenError("Failed to create remote TCP listener")
+
+        def close(self):
+            self.closed = True
+    fc = FakeConn()
+
+    async def connect(*a, **kw):
+        return fc
+    monkeypatch.setattr(sshrun.asyncssh, "connect", connect)
+    monkeypatch.setattr(sshrun.asyncssh, "import_known_hosts", lambda s: None)
+    r = sshrun.SshRunner(str(tmp_path), 8451)
+    m = type("M", (), {"id": "x", "name": "box", "host": "h", "port": 22, "username": "u", "host_key": KEY,
+                       "tunnel_port": 47900})()
+    with pytest.raises(sshrun.SshError, match="47900 on box is already in use"):
+        await r._conn(m).get(m)
+    assert fc.closed

@@ -43,6 +43,8 @@ flowchart LR
 ```
 queued ──(free slot, settings complete)──▶ starting ──(telerouter: working)──▶ working ──▶ done | failed | cancelled
    ▲  telerouter unreachable: back to queued, retry in 60 s                              │
+   ▲  SSH start failed (any error, tunnel port taken) or a starting job has no agent pid:  │
+   ▲  back to queued with the reason in the message, retry in 60 s                       │
    └──────────────────────────────── retry (owner) ◀──────────────── failed/cancelled ◀──┘
 ```
 
@@ -167,6 +169,6 @@ checks file types and placement, not content or licensing.
 
 - With telerouter, Claude Code is required (telerouter refuses per-session MCP servers for Hermes); with ADM's own SSH,
   Claude Code or Hermes Agent (Hermes needs a Python with PyYAML - its own interpreter has it).
-- SSH runner: the agent machine needs `curl`, the agent logged in for that user, and a free loopback tunnel port.
+- SSH runner: the agent machine needs `curl`, the agent logged in for that user, and a free loopback tunnel port. A port held by a leftover SSH session keeps jobs queued with "tunnel port … is already in use".
 - The agent machine must reach `adm_url` (HTTPS) and have `curl`.
 - Library mounts must be writable by uid 1000 (NFS: map uid 1000).

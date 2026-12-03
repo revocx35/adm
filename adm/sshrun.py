@@ -213,10 +213,12 @@ class Conn:
                 try:
                     self.listener = await conn.forward_remote_port("127.0.0.1", m.tunnel_port, "127.0.0.1",
                                                                    self.internal_port)
-                except (OSError, asyncssh.Error) as e:
+                except Exception as e:       # ChannelListenError is a plain Exception, not an asyncssh.Error
                     conn.close()
-                    self.error = f"port {m.tunnel_port} on {m.name} is taken ({short(e)}); pick another tunnel port"
-                    raise SshError(self.error) from e
+                    self.error = (f"tunnel port {m.tunnel_port} on {m.name} is already in use ({short(e)}) - "
+                                  f"a leftover SSH session may hold it (ss -ltnp | grep {m.tunnel_port} there), "
+                                  "or pick another tunnel port")
+                    raise SshError(f"{m.name}: {self.error}") from e
                 res = await conn.run('printf %s "$HOME"', check=False)
                 self.home = str(res.stdout or "").strip()
                 self.conn, self.sig, self.error = conn, sig, ""

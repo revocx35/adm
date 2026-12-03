@@ -208,6 +208,10 @@ class Jobs:
         except SshError as e:
             self._requeue(j, str(e))
             return
+        except Exception as e:           # never leave a job in "starting" with no agent behind it
+            log.exception("job %s: starting the agent on %s", j["id"], m.name)
+            self._requeue(j, f"{m.name}: {type(e).__name__}: {e}"[:300])
+            return
         self._next_try.pop(j["id"], None)
         self._save_turn(j["id"], rt)
         db.event(j["id"], "system", f"agent started on {m.name} over SSH (folder {rt['dir']})")
@@ -285,6 +289,8 @@ class Jobs:
             return
         rt = db.runtime(j["id"])
         if not rt.get("pid"):
+            if j["state"] == "starting":     # a start that never got an agent (crash/restart mid-start): retry
+                self._requeue(j, "the agent did not start; trying again")
             return
         try:
             rt, result = await self.ssh.poll(m, rt)
